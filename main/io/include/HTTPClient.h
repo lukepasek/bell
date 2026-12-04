@@ -65,6 +65,7 @@ class HTTPClient {
 
     std::string_view header(const std::string& headerName);
     bell::SocketStream& stream() { return this->socketStream; }
+    int statusCode() { return httpStatusCode; }
 
     size_t contentLength();
     size_t totalLength();
@@ -82,6 +83,7 @@ class HTTPClient {
 
     size_t contentSize = 0;
     bool hasContentSize = false;
+    int httpStatusCode = 0;
 
     Headers responseHeaders;
 
