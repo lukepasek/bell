@@ -193,6 +193,8 @@ mg_static_assert(sizeof(void *) >= sizeof(int), "data type size check");
 #include <fcntl.h>
 #include <netdb.h>
 #include <pthread.h>
+#include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -339,11 +341,24 @@ typedef struct {
 
 typedef cw_freertos_handle cw_thread_handle_t;
 
+/* Small struct passed as the task parameter; separate from cw_thread_handle_t
+   to avoid a race where the task frees it before the caller copies the handle. */
+typedef struct {
+  mg_thread_func_t entry_func;
+  void* param;
+} cw_task_args;
+
+static void mg_free(void *a);
+static void *mg_malloc(size_t a);
 
 static void freeRTOSTaskEntryFunc(void* handle) {
-  cw_thread_handle_t* task_param = (cw_thread_handle_t*) handle;
+  cw_task_args* args = (cw_task_args*) handle;
 
-  task_param->entry_func(task_param->param);
+  mg_thread_func_t fn = args->entry_func;
+  void* p = args->param;
+  mg_free(args);
+
+  fn(p);
 
   // TCB are cleanup in IDLE task, so give it some time
   // TODO: IMPLEMENT TCB CLEANUP
@@ -5818,20 +5833,31 @@ set_close_on_exec(int fd,
 CIVETWEB_API int
 mg_start_thread(mg_thread_func_t func, void *param)
 {
-	cw_thread_handle_t thread_id;
 	int result;
 
 #if defined(ESP_PLATFORM)
-  thread_id.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
-  thread_id.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
-  thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  thread_id.param = param;
-  thread_id.entry_func = func;
-  thread_id.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", thread_id.stack_size, &thread_id,
-                  CONFIG_ESP32_PTHREAD_TASK_PRIO_DEFAULT, thread_id.x_stack, thread_id.task_buffer, 1);
-  if (thread_id.task_handle != NULL) {
+  cw_task_args* args = (cw_task_args*) mg_malloc(sizeof(cw_task_args));
+  if (!args) return -1;
+  args->entry_func = func;
+  args->param = param;
+
+  cw_thread_handle_t tid;
+  tid.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
+  tid.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
+  tid.x_stack = (StackType_t*) heap_caps_malloc(tid.stack_size * sizeof(StackType_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!tid.x_stack)
+    tid.x_stack = (StackType_t*) heap_caps_malloc(tid.stack_size * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!tid.x_stack || !tid.task_buffer) {
+    mg_free(args);
+    return -1;
+  }
+  tid.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", tid.stack_size, args,
+                  CONFIG_ESP32_PTHREAD_TASK_PRIO_DEFAULT, tid.x_stack, tid.task_buffer,
+                  (portNUM_PROCESSORS > 1) ? 1 : tskNO_AFFINITY);
+  if (tid.task_handle != NULL) {
     result = 0;
   } else {
+    mg_free(args);
     result = -1;
   }
 
@@ -5863,23 +5889,34 @@ mg_start_thread_with_id(mg_thread_func_t func,
                         void *param,
                         cw_thread_handle_t *threadidptr)
 {
-	cw_thread_handle_t thread_id;
 	int result;
 
 #if defined(ESP_PLATFORM)
   result = 0;
 
-  thread_id.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
-  thread_id.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
-  thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  thread_id.param = param;
-  thread_id.entry_func = func;
-  thread_id.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", thread_id.stack_size, &thread_id,
-                  CONFIG_ESP32_PTHREAD_TASK_PRIO_DEFAULT, thread_id.x_stack, thread_id.task_buffer, 1);
-  if (thread_id.task_handle != NULL) {
+  cw_task_args* args = (cw_task_args*) mg_malloc(sizeof(cw_task_args));
+  if (!args) return -1;
+  args->entry_func = func;
+  args->param = param;
+
+  cw_thread_handle_t tid;
+  tid.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
+  tid.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
+  tid.x_stack = (StackType_t*) heap_caps_malloc(tid.stack_size * sizeof(StackType_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!tid.x_stack)
+    tid.x_stack = (StackType_t*) heap_caps_malloc(tid.stack_size * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!tid.x_stack || !tid.task_buffer) {
+    mg_free(args);
+    return -1;
+  }
+  tid.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", tid.stack_size, args,
+                  CONFIG_ESP32_PTHREAD_TASK_PRIO_DEFAULT, tid.x_stack, tid.task_buffer,
+                  (portNUM_PROCESSORS > 1) ? 1 : tskNO_AFFINITY);
+  if (tid.task_handle != NULL) {
     result = 0;
-		*threadidptr = thread_id;
+		*threadidptr = tid;
   } else {
+    mg_free(args);
     result = -1;
   }
 #else
