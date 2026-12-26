@@ -38,6 +38,10 @@ class Task {
     if (runOnPSRAM) {
       this->xStack = (StackType_t*)heap_caps_malloc(
           this->stackSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!this->xStack) {
+        // No PSRAM available, fall back to internal RAM
+        this->runOnPSRAM = false;
+      }
     }
 #endif
   }

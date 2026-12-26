@@ -423,7 +423,7 @@ std::unique_ptr<StreamInfo> Biquad::process(
   auto input = stream->data[this->channel];
   auto numSamples = stream->numSamples;
 
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ARCH_XTENSA
   dsps_biquad_f32_ae32(input, input, numSamples, coeffs, w);
 #else
   // Apply the set coefficients

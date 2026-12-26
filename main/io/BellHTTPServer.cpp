@@ -197,6 +197,24 @@ BellHTTPServer::BellHTTPServer(int serverPort) {
 
   civetWebOptions.push_back("listening_ports");
   civetWebOptions.push_back(port);
+  civetWebOptions.push_back("num_threads");
+#if defined(ESP_PLATFORM)
+  #if (portNUM_PROCESSORS > 1) && CONFIG_SPIRAM
+    civetWebOptions.push_back("4");
+  #else
+    // No PSRAM: single worker thread to conserve heap
+    civetWebOptions.push_back("1");
+  #endif
+  #if !CONFIG_SPIRAM
+    // Reduce per-connection buffers to fit in internal RAM
+    civetWebOptions.push_back("max_request_size");
+    civetWebOptions.push_back("2048");
+    civetWebOptions.push_back("connection_queue");
+    civetWebOptions.push_back("2");
+  #endif
+#else
+  civetWebOptions.push_back("4");
+#endif
   server = std::make_unique<CivetServer>(civetWebOptions);
 }
 
